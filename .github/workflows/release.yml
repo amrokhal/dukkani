@@ -4,7 +4,7 @@
 #
 # ملاحظتان من دروس AGENTS.md (لا تُحذفا):
 # 1) رفع الويب يسلخ بت التنفيذ — أول خطوة بعد الـ checkout هي
-#    `chmod +x gradlew`.
+#    `chmod +x android/gradlew`.
 # 2) واجهة GitHub لا تنشئ وسمًا فارغًا؛ الوسم يوجد فقط عند نشر إصدار.
 #    لذلك خطوة النشر idempotent: إن كان الإصدار موجودًا يُرفع إليه
 #    ويُعدَّل، وإلا يُنشأ — ولا يفشل البناء بـ "already exists".
@@ -41,7 +41,7 @@ jobs:
 
       # راجع التعليق أعلى الملف: رفع الويب يسلخ بت التنفيذ.
       - name: Make gradlew executable
-        run: chmod +x gradlew
+        run: chmod +x android/gradlew
 
       - name: Tag must match pubspec version
         run: |

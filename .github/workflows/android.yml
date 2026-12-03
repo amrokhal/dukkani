@@ -2,7 +2,7 @@
 #
 # ملاحظة عن رفع الويب: الملفات المرفوعة عبر موقع GitHub تصل بصلاحية
 # 100644، فيفقد `gradlew` بت التنفيذ — لذلك أول خطوة بعد الـ checkout
-# هي `chmod +x gradlew` (درس AGENTS.md).
+# هي `chmod +x android/gradlew` (درس AGENTS.md).
 #
 # الأصول الثنائية (خطوط Tajawal، أيقونات التشغيل، gradle-wrapper.jar)
 # غير ملتزمة في المستودع — تُنزَّل هنا من مصادرها الرسمية العامة
@@ -29,7 +29,7 @@ jobs:
 
       # راجع التعليق أعلى الملف: رفع الويب يسلخ بت التنفيذ.
       - name: Make gradlew executable
-        run: chmod +x gradlew
+        run: chmod +x android/gradlew
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4

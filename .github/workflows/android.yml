@@ -1,0 +1,92 @@
+# دكاني — تحليل واختبارات على كل دفع إلى main.
+#
+# ملاحظة عن رفع الويب: الملفات المرفوعة عبر موقع GitHub تصل بصلاحية
+# 100644، فيفقد `gradlew` بت التنفيذ — لذلك أول خطوة بعد الـ checkout
+# هي `chmod +x gradlew` (درس AGENTS.md).
+#
+# الأصول الثنائية (خطوط Tajawal، أيقونات التشغيل، gradle-wrapper.jar)
+# غير ملتزمة في المستودع — تُنزَّل هنا من مصادرها الرسمية العامة
+# (google/fonts، قالب Flutter، gradle/gradle)، كما في DAYN.
+name: Android CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Analyze and test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # راجع التعليق أعلى الملف: رفع الويب يسلخ بت التنفيذ.
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Flutter 3.50.1
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.50.1"
+          channel: stable
+          cache: true
+
+      - name: Restore binary assets (fonts, launcher icons, gradle wrapper)
+        run: |
+          set -euo pipefail
+          mkdir -p assets/fonts
+          mkdir -p android/app/src/main/res/mipmap-hdpi \
+                   android/app/src/main/res/mipmap-mdpi \
+                   android/app/src/main/res/mipmap-xhdpi \
+                   android/app/src/main/res/mipmap-xxhdpi \
+                   android/app/src/main/res/mipmap-xxxhdpi \
+                   android/gradle/wrapper
+          # خط Tajawal (SIL OFL) من google/fonts
+          cd assets/fonts
+          curl -fsSL -O https://raw.githubusercontent.com/google/fonts/main/ofl/tajawal/Tajawal-Regular.ttf
+          curl -fsSL -O https://raw.githubusercontent.com/google/fonts/main/ofl/tajawal/Tajawal-Medium.ttf
+          curl -fsSL -O https://raw.githubusercontent.com/google/fonts/main/ofl/tajawal/Tajawal-Bold.ttf
+          cd ../..
+          # أيقونات التشغيل الافتراضية من قالب Flutter الرسمي
+          for d in hdpi mdpi xhdpi xxhdpi xxxhdpi; do
+            curl -fsSL -o "android/app/src/main/res/mipmap-$d/ic_launcher.png" \
+              "https://raw.githubusercontent.com/flutter/flutter/stable/packages/flutter_tools/templates/app/android.tmpl/app/src/main/res/mipmap-$d/ic_launcher.png"
+          done
+          # Gradle wrapper jar (bootstrap فقط؛ التوزيعة من gradle-wrapper.properties
+          # وهي 9.5.0 — نفس مزيج DAYN المجرَّب: jar من v8.11.1 + توزيعة 9.5.0)
+          curl -fsSL -o android/gradle/wrapper/gradle-wrapper.jar \
+            https://raw.githubusercontent.com/gradle/gradle/v8.11.1/gradle/wrapper/gradle-wrapper.jar
+          ls -la assets/fonts android/gradle/wrapper
+
+      - name: Install Android SDK packages
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          # Accept licenses. `yes` exits with a broken pipe once sdkmanager
+          # closes stdin, which would fail the step under `pipefail`, so the
+          # license line must never fail the step on its own; a real license
+          # problem still surfaces when the install below runs.
+          yes | "$SDKMANAGER" --licenses || true
+          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "platform-tools"
+
+      - name: Flutter pub get
+        run: flutter pub get
+
+      - name: Flutter analyze
+        run: flutter analyze
+
+      - name: Flutter test
+        run: flutter test

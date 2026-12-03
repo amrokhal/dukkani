@@ -1,0 +1,185 @@
+# ينشر APK موقَّعًا بمفتاح التصحيح كإصدار GitHub عند دفع وسم إصدار:
+#   git tag v1.0.0 && git push origin v1.0.0
+# الوسم يجب أن يطابق version في pubspec.yaml (v1.0.0 ← version: 1.0.0+1).
+#
+# ملاحظتان من دروس AGENTS.md (لا تُحذفا):
+# 1) رفع الويب يسلخ بت التنفيذ — أول خطوة بعد الـ checkout هي
+#    `chmod +x gradlew`.
+# 2) واجهة GitHub لا تنشئ وسمًا فارغًا؛ الوسم يوجد فقط عند نشر إصدار.
+#    لذلك خطوة النشر idempotent: إن كان الإصدار موجودًا يُرفع إليه
+#    ويُعدَّل، وإلا يُنشأ — ولا يفشل البناء بـ "already exists".
+#
+# v1.0.0 موقَّع بمفتاح التصحيح عن قصد: توزيع مباشر بـ APK، بلا متجر
+# Google Play، كما في DAYN و«ختيتها وين». مفتاح إصدار مخصص قرار توزيع
+# لاحق؛ التبديل إليه يعني أن المستخدمين الحاليين يجب أن يلغوا التثبيت
+# أولًا (أندرويد يرفض التحديث عبر مفاتيح توقيع مختلفة).
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+# لا إصداران في وقت واحد أبدًا، ولا إلغاء لإصدار في منتصفه.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Release APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # للتحقق من أن الوسم على main
+
+      # راجع التعليق أعلى الملف: رفع الويب يسلخ بت التنفيذ.
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
+      - name: Tag must match pubspec version
+        run: |
+          ver=$(grep '^version:' pubspec.yaml | sed -E 's/^version: *//; s/\+.*//')
+          if [ "v$ver" != "$GITHUB_REF_NAME" ]; then
+            echo "::error title=Version mismatch::Tag $GITHUB_REF_NAME does not match pubspec version $ver (expected v$ver)."
+            exit 1
+          fi
+          echo "Version $ver matches tag $GITHUB_REF_NAME"
+
+      - name: Tag must point at a commit on main
+        run: |
+          git fetch origin main --quiet
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error title=Not on main::Release tags must point at a commit that's on main (merged and tested)."
+            exit 1
+          fi
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Flutter 3.50.1
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.50.1"
+          channel: stable
+          cache: true
+
+      - name: Restore binary assets (fonts, launcher icons, gradle wrapper)
+        run: |
+          set -euo pipefail
+          mkdir -p assets/fonts
+          mkdir -p android/app/src/main/res/mipmap-hdpi \
+                   android/app/src/main/res/mipmap-mdpi \
+                   android/app/src/main/res/mipmap-xhdpi \
+                   android/app/src/main/res/mipmap-xxhdpi \
+                   android/app/src/main/res/mipmap-xxxhdpi \
+                   android/gradle/wrapper
+          cd assets/fonts
+          curl -fsSL -O https://raw.githubusercontent.com/google/fonts/main/ofl/tajawal/Tajawal-Regular.ttf
+          curl -fsSL -O https://raw.githubusercontent.com/google/fonts/main/ofl/tajawal/Tajawal-Medium.ttf
+          curl -fsSL -O https://raw.githubusercontent.com/google/fonts/main/ofl/tajawal/Tajawal-Bold.ttf
+          cd ../..
+          for d in hdpi mdpi xhdpi xxhdpi xxxhdpi; do
+            curl -fsSL -o "android/app/src/main/res/mipmap-$d/ic_launcher.png" \
+              "https://raw.githubusercontent.com/flutter/flutter/stable/packages/flutter_tools/templates/app/android.tmpl/app/src/main/res/mipmap-$d/ic_launcher.png"
+          done
+          curl -fsSL -o android/gradle/wrapper/gradle-wrapper.jar \
+            https://raw.githubusercontent.com/gradle/gradle/v8.11.1/gradle/wrapper/gradle-wrapper.jar
+          ls -la assets/fonts android/gradle/wrapper
+
+      - name: Install Android SDK packages
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses || true
+          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "platform-tools"
+
+      - name: Flutter pub get
+        run: flutter pub get
+
+      - name: Flutter analyze
+        run: flutter analyze
+
+      - name: Flutter test
+        run: flutter test
+
+      # APK منفصل لكل معمارية (أصغر حجمًا، ويطابق جهازًا واحدًا)؛
+      # ولا كتلة splits يدوية في build.gradle.kts تتعارض معها.
+      - name: Build split release APKs
+        run: flutter build apk --release --split-per-abi
+
+      - name: Verify APKs, no INTERNET permission, SHA-256
+        id: files
+        env:
+          NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          apk_dir=build/app/outputs/flutter-apk
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            src="$apk_dir/app-$abi-release.apk"
+            if [ ! -f "$src" ]; then
+              echo "::error title=No build::Missing $src."
+              ls -la "$apk_dir" || true
+              exit 1
+            fi
+            # دكاني بلا إنترنت أبدًا — أي إذن INTERNET في APK الإصدار خطأ.
+            if "$ANDROID_SDK_ROOT/build-tools/36.0.0/aapt2" dump permissions "$src" | grep -q 'android.permission.INTERNET'; then
+              echo "::error title=INTERNET permission::Dukkani must not request INTERNET, but $src does."
+              exit 1
+            fi
+            out="dukkani-${NAME#v}-$abi.apk"
+            cp "$src" "$out"
+            echo "$out: $(stat -c%s "$out") bytes"
+          done
+          sha256sum dukkani-*.apk > "dukkani-${NAME#v}.sha256"
+          cat "dukkani-${NAME#v}.sha256"
+          {
+            echo "## التثبيت"
+            echo "نزّل ملف APK المناسب لتلفونك من الأسفل وافتحه على التلفون (اسمح بـ «تثبيت التطبيقات غير المعروفة» للمتصفح أو مدير الملفات)."
+            echo
+            echo "- أغلب التلفونات الحديثة: **arm64-v8a**"
+            echo "- تلفونات قديمة: **armeabi-v7a**"
+            echo "- المحاكي: **x86_64**"
+            echo
+            echo "الإصدار ${NAME#v} (versionCode من pubspec). يتطلب أندرويد 7.0 فأحدث."
+            echo
+            echo "## التحقق"
+            echo '| الملف | الحجم (بايت) | SHA-256 |'
+            echo '|---|---|---|'
+            for f in dukkani-*.apk; do
+              size=$(stat -c%s "$f")
+              sha=$(grep " $f\$" "dukkani-${NAME#v}.sha256" | cut -d' ' -f1)
+              echo "| \`$f\` | $size | \`$sha\` |"
+            done
+            echo
+            echo "هذا الإصدار موقَّع بمفتاح التصحيح (تثبيت مباشر فقط، بلا متجر Google Play). إن بدّلنا لاحقًا لمفتاح إصدار مخصص، ألغِ تثبيت هذه النسخة أولًا — أندرويد يرفض التحديث عبر مفاتيح توقيع مختلفة."
+          } > "$RUNNER_TEMP/notes.md"
+          echo "name=${NAME#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NAME: ${{ steps.files.outputs.name }}
+        run: |
+          # قد يكون الإصدار موجودًا أصلًا: واجهة GitHub لا تنشئ وسمًا
+          # فارغًا، فالإصدار المنشأ هناك (مسودة أو منشور) هو ما يوجِد
+          # الوسم. يُرفع إليه بدل الفشل بـ "already exists"؛ والإنشاء
+          # هو البديل فقط.
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dukkani-*.apk "dukkani-$NAME.sha256" --clobber
+            gh release edit "$GITHUB_REF_NAME" --title "دكاني $NAME" --notes-file "$RUNNER_TEMP/notes.md"
+          else
+            gh release create "$GITHUB_REF_NAME" dukkani-*.apk "dukkani-$NAME.sha256" \
+              --verify-tag \
+              --title "دكاني $NAME" \
+              --notes-file "$RUNNER_TEMP/notes.md"
+          fi
